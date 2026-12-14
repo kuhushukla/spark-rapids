@@ -29,10 +29,13 @@ object ScanSplitSizer {
   }
 
   /**
-   * Clamps a raw split to `[floorBytes, min(capBytes, listedBytes / minPartitionNum)]`, or returns
+   * Clamps a raw split to
+   * `[floorBytes, min(capBytes, max(listedBytes / minPartitionNum, maxSplitBytes))]`, or returns
    * `maxSplitBytes` when `raw` is unusable or the ceiling is below `floorBytes`.
    *
-   * The ceiling keeps about `minPartitionNum` tasks.
+   * The ceiling keeps about `minPartitionNum` tasks, but is never below the static split: the
+   * static split already carries the parallelism its source chose (Spark's bytes per core, or an
+   * Iceberg split size set for the read), so only the learned ratio may make a split smaller.
    */
   def bound(
       raw: Long,
@@ -45,7 +48,11 @@ object ScanSplitSizer {
       maxSplitBytes
     } else {
       val parallelismCeiling =
-        if (minPartitionNum > 0L) math.max(1L, listedBytes / minPartitionNum) else capBytes
+        if (minPartitionNum > 0L) {
+          math.max(math.max(1L, listedBytes / minPartitionNum), maxSplitBytes)
+        } else {
+          capBytes
+        }
       val ceiling = math.min(capBytes, parallelismCeiling)
       if (ceiling < floorBytes) {
         maxSplitBytes

@@ -65,7 +65,8 @@ class GpuSparkBatch(
         SparkSession.getActiveSession.orElse(SparkSession.getDefaultSession)
           .fold(icebergSplit) { spark =>
             // Like an explicit split size, a learned split is not held to Iceberg's adaptive
-            // parallelism; it keeps the parallelism Spark keeps for file scans.
+            // parallelism; it keeps the parallelism Spark keeps for file scans, but is not cut
+            // below Iceberg's split for that alone.
             ScanSplitHeuristic.learnedFileSplit(Some(k), spark, listed, icebergSplit)
           })
     }.getOrElse(cpuBatch.planInputPartitions())
