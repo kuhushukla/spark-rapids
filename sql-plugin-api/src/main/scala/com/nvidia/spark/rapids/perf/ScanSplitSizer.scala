@@ -37,6 +37,20 @@ object ScanSplitSizer {
    * static split already carries the parallelism its source chose (Spark's bytes per core, or an
    * Iceberg split size set for the read), so only the learned ratio may make a split smaller.
    */
+  /**
+   * The packing target that gives `splitBytes` of data per group when a packer weighs each piece
+   * as `max(piece bytes, open cost)`: `splitBytes` scaled by `weightedBytes / dataBytes`.
+   * Returns `splitBytes` when there is no data or the weight is not above it.
+   */
+  def weightedSplit(splitBytes: Long, dataBytes: Long, weightedBytes: Long): Long = {
+    if (splitBytes <= 0L || dataBytes <= 0L || weightedBytes <= dataBytes) {
+      splitBytes
+    } else {
+      val scaled = splitBytes.toDouble * weightedBytes / dataBytes
+      if (scaled >= Long.MaxValue.toDouble) Long.MaxValue else scaled.toLong
+    }
+  }
+
   def bound(
       raw: Long,
       listedBytes: Long,
