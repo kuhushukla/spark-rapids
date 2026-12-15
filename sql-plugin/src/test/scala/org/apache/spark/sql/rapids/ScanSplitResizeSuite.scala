@@ -28,6 +28,7 @@ import com.nvidia.spark.rapids.perf.{FakeMetricStore, HistoryPolicy, PlanKey, Sc
 import org.apache.hadoop.fs.Path
 import org.scalatest.funsuite.AnyFunSuite
 
+import org.apache.spark.SparkConf
 import org.apache.spark.sql.SparkSession
 import org.apache.spark.sql.catalyst.expressions.{AttributeReference, EqualTo, Literal}
 import org.apache.spark.sql.execution.datasources.{FilePartition, InMemoryFileIndex}
@@ -188,5 +189,20 @@ class ScanSplitResizeSuite extends AnyFunSuite {
     } finally {
       spark.stop()
     }
+  }
+
+  test("maxTaskSlots counts the executors the application can reach") {
+    def slots(settings: (String, String)*): Long =
+      ScanSplitHeuristic.maxTaskSlots(new SparkConf(false).setAll(settings))
+    assert(slots() == 0L)
+    assert(slots("spark.executor.instances" -> "4", "spark.executor.cores" -> "16") == 64L)
+    assert(slots("spark.dynamicAllocation.enabled" -> "true",
+      "spark.dynamicAllocation.maxExecutors" -> "12", "spark.executor.instances" -> "1",
+      "spark.executor.cores" -> "16") == 192L)
+    assert(slots("spark.dynamicAllocation.enabled" -> "true",
+      "spark.dynamicAllocation.maxExecutors" -> "12", "spark.executor.cores" -> "16",
+      "spark.task.cpus" -> "2") == 96L)
+    assert(slots("spark.dynamicAllocation.enabled" -> "true",
+      "spark.dynamicAllocation.maxExecutors" -> Int.MaxValue.toString) == 0L)
   }
 }

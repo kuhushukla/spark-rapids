@@ -26,7 +26,7 @@ import com.nvidia.spark.history.{DimensionSpec, DimMatch, DimValue, MetricStore,
   Retention}
 import com.nvidia.spark.rapids.{GpuMetric, NoopMetric, RapidsConf, ScanWithMetrics}
 
-import org.apache.spark.SparkContext
+import org.apache.spark.{SparkConf, SparkContext}
 import org.apache.spark.internal.Logging
 import org.apache.spark.sql.SparkSession
 import org.apache.spark.sql.catalyst.InternalRow
@@ -532,20 +532,38 @@ object ScanSplitHeuristic extends Logging {
     }
 
   /**
-   * Parallelism for the ceiling, resolved as Spark does for file scans in
-   * `FilePartition.maxSplitBytes`: `spark.sql.files.minPartitionNum`, else the leaf node default
-   * parallelism (`spark.sql.leafNodeDefaultParallelism`, else the SparkContext's default
-   * parallelism).
-   *
-   * Limitation: with nothing configured, the SparkContext's default parallelism is the number of
-   * cores registered when the query plans, so the ceiling of a learned split can vary with
-   * executor startup timing. Spark's own static split uses the same number.
+   * Parallelism for the ceiling: `spark.sql.files.minPartitionNum`, else the leaf node default
+   * parallelism (`spark.sql.leafNodeDefaultParallelism`), as Spark resolves it for file scans in
+   * `FilePartition.maxSplitBytes`. With neither set, the larger of the SparkContext's default
+   * parallelism and the task slots the application can reach (see `maxTaskSlots`): the default
+   * parallelism is the number of cores registered when the query plans, which under dynamic
+   * allocation can be a small part of the cluster the scan runs on.
    */
   def minPartitionNum(spark: SparkSession): Long = {
     val conf = spark.sessionState.conf
     conf.filesMinPartitionNum
       .orElse(conf.getConf(SQLConf.LEAF_NODE_DEFAULT_PARALLELISM))
-      .getOrElse(spark.sparkContext.defaultParallelism).toLong
+      .map(_.toLong)
+      .getOrElse(math.max(spark.sparkContext.defaultParallelism.toLong,
+        maxTaskSlots(spark.sparkContext.getConf)))
+  }
+
+  /**
+   * Task slots the application can reach: the executors it may run (the dynamic allocation
+   * maximum, else `spark.executor.instances`) times the tasks one executor runs at once. 0 when
+   * the executor count is unset or unbounded.
+   */
+  def maxTaskSlots(conf: SparkConf): Long = {
+    val executors =
+      if (conf.getBoolean("spark.dynamicAllocation.enabled", defaultValue = false)) {
+        conf.getOption("spark.dynamicAllocation.maxExecutors")
+      } else {
+        conf.getOption("spark.executor.instances")
+      }
+    val taskCpus = math.max(1, conf.getInt("spark.task.cpus", 1))
+    val tasksPerExecutor = math.max(1, conf.getInt("spark.executor.cores", 1) / taskCpus)
+    executors.map(_.trim.toLong).filter(n => n > 0L && n < Int.MaxValue)
+      .map(_ * tasksPerExecutor).getOrElse(0L)
   }
 }
 
