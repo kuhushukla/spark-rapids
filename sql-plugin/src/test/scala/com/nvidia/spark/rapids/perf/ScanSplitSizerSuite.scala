@@ -87,4 +87,16 @@ class ScanSplitSizerSuite extends AnyFunSuite {
     assert(bound(3 * GiB, 96 * MiB, 0, -1L, 64 * MiB, GiB) == GiB)
   }
 
+  test("weightedSplit scales the split by weight per data byte") {
+    import ScanSplitSizer.weightedSplit
+    // 64 pieces of 1 MiB data each weigh 2 MiB: a group holds 64 MiB of data at a 128 MiB target
+    assert(weightedSplit(64 * MiB, 64 * MiB, 128 * MiB) == 128 * MiB)
+    // weight not above the data, no data, or no split: the split is kept
+    assert(weightedSplit(64 * MiB, 64 * MiB, 64 * MiB) == 64 * MiB)
+    assert(weightedSplit(64 * MiB, 0L, 128 * MiB) == 64 * MiB)
+    assert(weightedSplit(0L, 64 * MiB, 128 * MiB) == 0L)
+    // a scaled split past Long.MaxValue saturates
+    assert(weightedSplit(Long.MaxValue / 2, 1L, 4L) == Long.MaxValue)
+  }
+
 }

@@ -25,10 +25,12 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 
+import com.nvidia.spark.rapids.perf.ScanSplitSizer;
 import org.apache.iceberg.BaseMetadataTable;
 import org.apache.iceberg.Schema;
 import org.apache.iceberg.ScanTask;
 import org.apache.iceberg.ScanTaskGroup;
+import org.apache.iceberg.SplittableScanTask;
 import org.apache.iceberg.Table;
 import org.apache.iceberg.expressions.Expression;
 import org.apache.iceberg.spark.SparkReadConf;
@@ -202,15 +204,53 @@ public final class GpuSparkScanAccess {
     return false;
   }
 
-  /** Iceberg's input partitions for the scan's tasks regrouped by {@code splitBytes}. */
+  /**
+   * Iceberg's input partitions for the scan's tasks regrouped so each holds about
+   * {@code splitBytes} of data.
+   *
+   * <p>Iceberg packs pieces by weight: a piece weighs at least the open-file cost. With small files
+   * or small row groups that cost outweighs the data, and a target of {@code splitBytes} would give
+   * groups holding a fraction of it. The target is scaled by the pieces' weight per data byte.
+   */
   public static InputPartition[] planInputPartitions(Scan scan, Batch batch, long splitBytes) {
     SparkReadConf conf = readConf(scan);
+    List<ScanTask> scanTasks = new ArrayList<ScanTask>(tasks(scan));
+    long openFileCost = conf.splitOpenFileCost();
     List<ScanTaskGroup<ScanTask>> groups = TableScanUtil.planTaskGroups(
-        new ArrayList<ScanTask>(tasks(scan)),
-        splitBytes,
+        scanTasks,
+        weightedSplit(scanTasks, splitBytes, openFileCost),
         conf.splitLookback(),
-        conf.splitOpenFileCost());
+        openFileCost);
     return withTaskGroups(batch, groups).planInputPartitions();
+  }
+
+  /**
+   * The packing target for {@code splitBytes} of data per group, weighing pieces as
+   * {@link TableScanUtil#planTaskGroups} does: {@code max(size, files * openFileCost)}.
+   */
+  private static long weightedSplit(List<ScanTask> scanTasks, long splitBytes, long openFileCost) {
+    long dataBytes = 0L;
+    long weightedBytes = 0L;
+    for (ScanTask task : scanTasks) {
+      for (ScanTask piece : pieces(task, splitBytes)) {
+        long size = piece.sizeBytes();
+        dataBytes += size;
+        weightedBytes += Math.max(size, piece.filesCount() * openFileCost);
+      }
+    }
+    return ScanSplitSizer.weightedSplit(splitBytes, dataBytes, weightedBytes);
+  }
+
+  /** The pieces {@link TableScanUtil#planTaskGroups} splits {@code task} into. */
+  private static List<ScanTask> pieces(ScanTask task, long splitBytes) {
+    if (!(task instanceof SplittableScanTask)) {
+      return Collections.singletonList(task);
+    }
+    List<ScanTask> pieces = new ArrayList<ScanTask>();
+    for (Object piece : ((SplittableScanTask<?>) task).split(splitBytes)) {
+      pieces.add((ScanTask) piece);
+    }
+    return pieces;
   }
 
   /**
